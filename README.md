@@ -1,16 +1,32 @@
 # Admission Rules
 
-Explain entry decisions using ticket windows, area limits, local calendars and re-entry history.
+Admission Rules checks whether a ticket holder can enter a particular area at a particular time. This TypeScript library checks validity, capacity, previous visits and required steps, then returns **every reason** to hold entry.
 
-[Interactive demo](https://takumi-dev.github.io/admission-rules/) · [Examples](example/) · [API](src/index.ts) · [日本語](README.ja.md) · [MIT](LICENSE)
+[Interactive demo](https://takumi-dev.github.io/admission-rules/) · [Use cases](#who-can-use-it) · [Quick start](#quick-start) · [Examples](example/) · [API](src/index.ts) · [日本語](README.ja.md) · [MIT](LICENSE)
 
-有効時間、定員、再入場履歴から入場可否と理由を判定します。
+![Interactive demo with sample data](docs/demo.png)
 
-## Can this party enter before the next session?
+## Example · Can three visitors return to a gallery with 50 places?
 
-A party of three needs three free places. Lower the occupancy to 47 and then reduce the daily limit to 1. Inspect every reason before presenting a message.
+Three visitors entered at 10:05, left at 10:20 and want to return at 10:30. Their ticket is valid, orientation is complete and the daily limit is two entries.
 
-**Expected result** — FULL for a party of three with only two places left.
+![With 48 inside there are only two free places. With 47 inside all three fit.](docs/return-visit.png)
+
+With **48 people inside**, the group would bring the total to 51, so the decision is `FULL`. With **47 inside**, the group fits exactly. Reduce the daily limit to one and the same ticket gets `DAILY_LIMIT` even when space is available.
+
+In the [demo](https://takumi-dev.github.io/admission-rules/), select **48 or 47 inside**. Set the daily limit to one with 48 inside to see both `DAILY_LIMIT` and `FULL` in `reasons`.
+
+Save [docs/index.html](docs/index.html) to try it offline. Select **Copy code** to get the TypeScript example with your settings.
+
+## Who can use it?
+
+| Who | Use case |
+|---|---|
+| Municipal gyms | Check operating days and holiday closures at reception. |
+| Event companies | Check a returning visitor against the ticket’s daily entry limit. |
+| Amusement parks | Check zone access and required companions for a ride. |
+| Museums | Check timed admission and remaining gallery capacity together. |
+| Factory tour hosts | Identify missing orientation checks before a tour. |
 
 ## Install
 
@@ -22,34 +38,58 @@ npm install github:takumi-dev/admission-rules#v0.1.0
 
 To try it without installing anything, open [docs/index.html](docs/index.html) locally in a browser.
 
+To install from a checkout, run `npm ci` and `npm pack` in the repository. In your app, run `npm install /path/to/admission-rules-0.1.0.tgz`.
+
 ## Quick start
+
+**Define venue rules with `defineAdmissionPolicy` → evaluate each request → read `allowed` and `reasons`**
+
+Scan a 10–11 am ticket again at 10:30. Show the reason at the desk when the group cannot enter.
+
+Save the code as `example.mts` in your app and run `node example.mts` with Node.js 22.18 or later. The final `// =>` shows the expected output.
 
 ```ts
 import { defineAdmissionPolicy } from 'admission-rules';
 
+// 1. Keep the current headcount separate from the party at the door. limit counts daily entries.
 const headcount = 48;
 const partySize = 3;
 const limit = 2;
+
+// 2. Set the venue rules once. Count daily entries in Tokyo time.
 const policy = defineAdmissionPolicy({
-  capacity: 50,
-  maxEntriesPerDay: limit,
-  timeZone: 'Asia/Tokyo',
+  capacity: 50, maxEntriesPerDay: limit, timeZone: 'Asia/Tokyo',
   requiredChecks: ['orientation'],
 });
+
+// 3. Use 10:00 as the origin and convert minutes to milliseconds.
+const opens = Date.parse('2027-04-05T10:00:00+09:00');
+const minute = 60000;
 const result = policy.evaluate({
-  ticket: { from: 0, until: 3600000, areas: ['Hall'] },
-  now: 1800000,
-  area: 'Hall',
-  occupancy: headcount,
-  partySize: partySize,
-  checks: ['orientation'],
+  // The gallery ticket is valid from 10:00 up to 11:00, exclusive. Check it at 10:30.
+  ticket: { from: opens, until: opens + 60 * minute, areas: ['gallery'] },
+  area: 'gallery', now: opens + 30 * minute,
+  // checks lists completed steps. The party has completed orientation.
+  occupancy: headcount, partySize, checks: ['orientation'],
+  // Entered at 10:05 and left at 10:20. This would be today's second entry.
   history: [
-    { at: 100, type: 'in' },
-    { at: 1000, type: 'out' },
+    { at: opens + 5 * minute, type: 'in' },
+    { at: opens + 20 * minute, type: 'out' },
   ],
 });
-console.log(result);
+
+// 4. Print OK on approval or join all reasons for a hold.
+console.log(result.allowed ? 'OK' : result.reasons.join(', ')); // => FULL
 ```
+
+| Setting or value | How to read the result |
+|---|---|
+| `headcount = 48` | 48 + 3 exceeds 50. The result is `FULL`. |
+| `headcount = 47` | The total is exactly 50 and the second entry is allowed. Output is `OK`. |
+| Keep 47 and set `limit = 1` | The earlier `in` used the only permitted entry. Output is `DAILY_LIMIT`. |
+| Use 48 and `limit = 1` | `DAILY_LIMIT, FULL`. Waiting for more space cannot resolve the daily limit. |
+
+`requiredChecks` lists what the venue requires. `checks` lists what this visitor has done. Use `result.missingChecks` to prompt staff. After admission, record the visit and headcount change in your app because evaluating a request leaves both unchanged.
 
 ## Attach a named rule to one area
 
@@ -57,6 +97,7 @@ console.log(result);
 import { defineAdmissionPolicy } from 'admission-rules';
 const policy = defineAdmissionPolicy({
   rules: {
+    // Allow all other areas. Require an escort backstage.
     backstageEscort: (r) => r.area !== 'backstage' || r.hasCompanion === true,
   },
 });
@@ -66,8 +107,38 @@ const decision = policy.evaluate({
   ticket: { from: 0, until: 60 },
   history: [],
 });
+
+// The missing escort flag causes this named rule to fail.
 if (decision.failedRules[0] !== 'backstageEscort')
   throw Error('Expected an escort requirement');
+```
+
+## Show all reasons for denying entry
+
+This policy requires both a companion and ID verification. Add `hasCompanion: true` and `checks: ['id']` to admit the guest. When `allowed` is true, `reason` is null. Otherwise it holds the first denial. Use `reasons` for all denials, `missingChecks` for outstanding checks and `failedRules` for custom rule names.
+
+Use `ticket.revoked` to invalidate a ticket and `ticket.areas` to restrict access. `partySize` defaults to one. The policy checks `maxEntriesPerDay` against the previous entries (`entriesToday`) on `localDate`.
+
+| Check | Denial codes |
+|---|---|
+| Ticket and area | `REVOKED`, `AREA` |
+| Time and calendar | `TOO_EARLY`, `EXPIRED`, `CLOSED` |
+| History | `ALREADY_INSIDE`, `NO_REENTRY`, `DAILY_LIMIT`, `INVALID_HISTORY` (e.g. a future event or exit without entry) |
+| Capacity | `FULL`, `UNKNOWN_CAPACITY` (missing headcount) |
+| Other requirements | `COMPANION`, `MISSING_CHECK`, `CUSTOM_RULE` |
+
+Save the following block as `example.mts` in your app and run `node example.mts` with Node.js 22.18 or later. The last comment shows the expected output.
+
+```ts
+import { defineAdmissionPolicy } from 'admission-rules';
+
+const policy = defineAdmissionPolicy({ requiresCompanion: true, requiredChecks: ['id'] });
+const result = policy.evaluate({
+  now: 1, area: 'A', ticket: { from: 0, until: 60 }, history: [],
+});
+
+// Both the companion and ID check are missing, producing two reasons.
+console.log(result.allowed, result.reasons.join(',')); // => false COMPANION,MISSING_CHECK
 ```
 
 ## API and limits
